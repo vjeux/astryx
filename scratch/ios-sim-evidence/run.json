@@ -1,0 +1,20 @@
+{
+  "pr": 9983,
+  "head": "4ebcd5f30aba6b3d69115aeea48d45ceb92a0254",
+  "base": "5719986b1a639de32e1e8b1a2c3a77d36cc1b109",
+  "xcode": "16.4",
+  "runtime": "26.2",
+  "device": "iPhone 14",
+  "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-14",
+  "profiles": ["normal", "reduce"],
+  "viewports": ["default", "resizes-content"],
+  "takes": 2,
+  "surfaces": [
+    {
+      "name": "bottomsheet-low-field",
+      "story": "core-bottomsheet--mobile-keyboard",
+      "open": "Add a comment",
+      "field": "Comment"
+    }
+  ]
+}

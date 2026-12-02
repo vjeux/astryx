@@ -1,0 +1,44 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Scratch evidence project. Never merged.
+# XcodeGen spec: an empty host app and a UI test bundle that drives Mobile Safari.
+name: SafariEvidence
+options:
+  bundleIdPrefix: dev.astryx.scratch
+  deploymentTarget:
+    iOS: '17.0'
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: '-'
+    CODE_SIGNING_REQUIRED: NO
+    SWIFT_VERSION: '5.0'
+    TARGETED_DEVICE_FAMILY: '1'
+targets:
+  EvidenceApp:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.astryx.scratch.EvidenceApp
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  EvidenceUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: EvidenceApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.astryx.scratch.EvidenceUITests
+        TEST_TARGET_NAME: EvidenceApp
+schemes:
+  EvidenceUITests:
+    build:
+      targets:
+        EvidenceApp: all
+        EvidenceUITests: [test]
+    test:
+      targets: [EvidenceUITests]

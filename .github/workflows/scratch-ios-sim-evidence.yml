@@ -1,0 +1,124 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Scratch evidence: iOS Simulator Safari takes for one pull request, its head
+# against a base on main. Never merged; the branch is deleted once the
+# evidence is in the pull request. It runs on a push to this branch alone and
+# reads its plan from scratch/ios-sim-evidence/run.json. It builds the two
+# planned commits only in these runners, reads the repository and nothing
+# more, and uses no secret. Its logs and artifacts are public.
+#
+# A Linux job builds the Storybook at each commit. One macOS job per motion
+# profile serves both builds on an iPhone simulator and drives Mobile Safari
+# with XCUITest HID taps: one opens the planned surface and one focuses the
+# planned field, so the software keyboard comes up. The page harness logs
+# what the page reads at rest, with the keyboard up and after it hides.
+name: scratch-ios-sim-evidence
+
+on:
+  push:
+    branches: [scratch/ios-sim-evidence]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scratch-ios-sim-evidence
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      base: ${{ steps.plan.outputs.base }}
+      profiles: ${{ steps.plan.outputs.profiles }}
+    steps:
+      - name: Check out this branch's plan and driver
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scratch/ios-sim-evidence
+          persist-credentials: false
+      # Fails when the pull request's head is no longer the planned head.
+      - name: Read the plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scratch/ios-sim-evidence/drive.mjs plan >> "$GITHUB_OUTPUT"
+
+  storybook:
+    needs: plan
+    name: storybook (${{ matrix.build }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        build: [head, base]
+    steps:
+      - name: Check out the planned commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.build == 'head' && needs.plan.outputs.head || needs.plan.outputs.base }}
+          persist-credentials: false
+      - name: Set up Node and pnpm
+        uses: ./.github/actions/setup
+      - name: Build the packages and the Storybook
+        run: node .github/scripts/build-packages-and-storybook.mjs
+      - name: Stamp the commit the Storybook was built from
+        run: git rev-parse HEAD > apps/storybook/dist/astryx-build-sha.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: storybook-${{ matrix.build }}
+          path: apps/storybook/dist
+          retention-days: 1
+
+  ios-sim:
+    needs: [plan, storybook]
+    name: iOS Simulator Safari (${{ matrix.profile }})
+    runs-on: macos-15
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(needs.plan.outputs.profiles) }}
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Check out this branch's harness
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: storybook-head
+          path: ${{ runner.temp }}/sb/head
+      - uses: actions/download-artifact@v8
+        with:
+          name: storybook-base
+          path: ${{ runner.temp }}/sb/base
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+      - name: Add the harness pages to both builds
+        run: node scratch/ios-sim-evidence/drive.mjs prepare
+      - name: Create and boot the simulator
+        run: node scratch/ios-sim-evidence/drive.mjs boot --profile "$PROFILE"
+      # XcodeGen is pinned: drive.mjs fetches one release and checks its sha256.
+      - name: Generate the UI test project with the pinned XcodeGen
+        run: node scratch/ios-sim-evidence/drive.mjs project
+      - name: Build the UI test bundle
+        run: node scratch/ios-sim-evidence/drive.mjs build
+      - name: Run the takes
+        timeout-minutes: 70
+        run: node scratch/ios-sim-evidence/drive.mjs takes --profile "$PROFILE"
+      - name: Summarize the readings
+        if: ${{ always() }}
+        run: node scratch/ios-sim-evidence/drive.mjs summary --profile "$PROFILE"
+      - name: Upload the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-sim-evidence-${{ matrix.profile }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+          if-no-files-found: warn
