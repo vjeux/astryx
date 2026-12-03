@@ -13,7 +13,9 @@
 //   project   fetches the pinned XcodeGen release, checks its sha256, and
 //             generates the UI test project
 //   build     builds the UI test bundle for that simulator
-//   takes     serves both builds and runs every planned take
+//   takes     serves both builds and runs every planned take; before the
+//             first take, and again before each take, it waits for the
+//             runner load to settle, the same way for base and head
 //   summary   writes one JSON file per take and a table, and exits red when
 //             a take lacks the keyboard (shown and hidden), a settled
 //             unforced reading, or a passing XCUITest
@@ -207,22 +209,30 @@ async function waitForServer() {
   fail('the evidence server never answered.');
 }
 
-// The simulator's first boot loads the runner: wait for the load to settle.
-async function settleLoad() {
-  for (let attempt = 0; attempt < 8; attempt++) {
+const LOAD_LIMIT = 3.5;
+
+// A simulator's first boot keeps the runner busy for many minutes, and a busy
+// runner delays the test runner and Safari. Wait until the one-minute load
+// falls below the limit, or until `maxMs` passes, and log each sample.
+async function settleLoad(label, maxMs) {
+  const deadline = Date.now() + maxMs;
+  for (;;) {
     const load = os.loadavg()[0];
-    fs.appendFileSync(path.join(OUT, 'load.txt'), `${new Date().toISOString()} load ${load.toFixed(2)}\n`);
-    if (load < 3.5) return true;
+    fs.appendFileSync(path.join(OUT, 'load.txt'), `${new Date().toISOString()} ${label} load ${load.toFixed(2)}\n`);
+    if (load < LOAD_LIMIT) return {settled: true, load};
+    if (Date.now() + 15000 > deadline) return {settled: false, load};
     await sleep(15000);
   }
-  return false;
 }
 
-async function take(sim, profile, surface, viewport, index, build, loadSettled) {
+async function take(sim, profile, surface, viewport, index, build) {
   const label = `${build}-${surface.name}-${viewport}-${profile}-${index}`;
-  const row = {label, build, sha: plan[build], surface: surface.name, viewport, profile, take: index, loadSettled, openurlRetries: 0};
+  const load = await settleLoad(label, 3 * 60000);
+  const row = {label, build, sha: plan[build], surface: surface.name, viewport, profile, take: index, loadSettled: load.settled, loadAtStart: Number(load.load.toFixed(2)), openurlRetries: 0};
   spawnSync('xcrun', ['simctl', 'terminate', sim.udid, SAFARI]);
-  const query = new URLSearchParams({id: surface.story, viewMode: 'story', label, field: surface.field, scroll: 'end', blurAfter: '4000'});
+  // The harness blurs the field 20 s after its up reading settles, so the
+  // test reads the keyboard and taps Done well before that.
+  const query = new URLSearchParams({id: surface.story, viewMode: 'story', label, field: surface.field, scroll: 'end', blurAfter: '20000'});
   const url = `http://127.0.0.1:${PORT}/${build}/harness-${viewport}.html?${query}`;
   let opened = false;
   for (let attempt = 1; attempt <= 3 && !opened; attempt++) {
@@ -269,8 +279,8 @@ async function takesCommand(profile) {
   await waitForServer();
   spawnSync('xcrun', ['simctl', 'launch', sim.udid, SAFARI]);
   await sleep(20000);
-  const loadSettled = await settleLoad();
-  if (!loadSettled) note('the runner load did not settle below 3.5 in 2 min; takes go on, and the table marks them');
+  const start = await settleLoad('start', 20 * 60000);
+  if (!start.settled) note(`the runner load did not fall below ${LOAD_LIMIT} in 20 min (last ${start.load.toFixed(2)}); takes go on, and each take counts only when its own start reading settles`);
   const videoLog = fs.openSync(path.join(OUT, `video-${profile}.txt`), 'a');
   const video = spawn('xcrun', ['simctl', 'io', sim.udid, 'recordVideo', '--codec=h264', '--force', path.join(OUT, `${profile}.mp4`)], {stdio: ['ignore', videoLog, videoLog]});
   await sleep(2000);
@@ -280,7 +290,7 @@ async function takesCommand(profile) {
     for (const viewport of plan.viewports) {
       for (let index = 1; index <= plan.takes; index++) {
         for (const build of index % 2 === 1 ? ['base', 'head'] : ['head', 'base']) {
-          rows.push(await take(sim, profile, surface, viewport, index, build, loadSettled));
+          rows.push(await take(sim, profile, surface, viewport, index, build));
         }
       }
     }
@@ -342,7 +352,8 @@ function summaryCommand(profile) {
     };
     reading.complete = row.opened === true && row.xcodebuildStatus === 0 && test.up?.keyboardShown === true && test.down?.keyboardHidden === true && reading.up != null && reading.up.forced !== true && reading.down != null && reading.down.forced !== true;
     // A take counts only when it is complete and clean: no openurl retry, the
-    // field held still before each tap, and the runner load had settled.
+    // field held still before each tap, and the runner load had settled when
+    // the take started.
     reading.counts = reading.complete && row.openurlRetries === 0 && test.rest?.still === true && test.up?.still === true && row.loadSettled === true;
     fs.writeFileSync(path.join(readingsDir, `${row.label}.json`), `${JSON.stringify(reading, null, 1)}\n`);
     takes.push(reading);
@@ -354,14 +365,14 @@ function summaryCommand(profile) {
     '',
     'Raw readings per take are in the artifact. The page reads CSS px; XCUITest reads points.',
     '',
-    '| take | keyboard shown / hidden (XCUITest) | keyboard height, pt | module: rest / up / down | visual viewport up (height @ offsetTop) | field in view, up | dismissed by | visual viewport down | openurl retries | field still: rest / up | load settled | XCUITest | complete | counts |',
+    '| take | keyboard shown / hidden (XCUITest) | keyboard height, pt | module: rest / up / down | visual viewport up (height @ offsetTop) | field in view, up | dismissed by | visual viewport down | openurl retries | field still: rest / up | load settled (1-min load at start) | XCUITest | complete | counts |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
   for (const t of takes) {
     const keyboard = t.test.up?.keyboard?.length === 4 ? t.test.up.keyboard[3] : '-';
     const dismissed = t.test.down?.dismissedBy === 'done' ? 'Done' : t.pageBlur ? 'page blur' : '-';
     lines.push(
-      `| ${t.label} | ${t.test.up?.keyboardShown ?? '-'} / ${t.test.down?.keyboardHidden ?? '-'} | ${keyboard} | ${module(t.rest)} / ${module(t.up)} / ${module(t.down)} | ${vv(t.up)} | ${t.up?.fieldInView ?? '-'} | ${dismissed} | ${vv(t.down)} | ${t.openurlRetries ?? '-'} | ${t.test.rest?.still ?? '-'} / ${t.test.up?.still ?? '-'} | ${t.loadSettled ?? '-'} | ${t.xcodebuildStatus === 0 ? 'passed' : `exit ${t.xcodebuildStatus ?? '-'}`} | ${t.complete} | ${t.counts} |`,
+      `| ${t.label} | ${t.test.up?.keyboardShown ?? '-'} / ${t.test.down?.keyboardHidden ?? '-'} | ${keyboard} | ${module(t.rest)} / ${module(t.up)} / ${module(t.down)} | ${vv(t.up)} | ${t.up?.fieldInView ?? '-'} | ${dismissed} | ${vv(t.down)} | ${t.openurlRetries ?? '-'} | ${t.test.rest?.still ?? '-'} / ${t.test.up?.still ?? '-'} | ${t.loadSettled ?? '-'}${t.loadAtStart == null ? '' : ` (${t.loadAtStart})`} | ${t.xcodebuildStatus === 0 ? 'passed' : `exit ${t.xcodebuildStatus ?? '-'}`} | ${t.complete} | ${t.counts} |`,
     );
   }
   lines.push('', '| pair (surface, viewport, take) | module up | visual viewport up | field in view, up | module down |', '| --- | --- | --- | --- | --- |');
@@ -384,7 +395,7 @@ function summaryCommand(profile) {
   console.log(text);
   const missing = takes.filter(t => !t.complete).length;
   const counted = takes.filter(t => t.counts).length;
-  console.log(`${counted} of ${takes.length} takes count (complete, no openurl retry, field still before each tap, runner load settled).`);
+  console.log(`${counted} of ${takes.length} takes count (complete, no openurl retry, field still before each tap, runner load below ${LOAD_LIMIT} when the take started).`);
   if (missing) fail(`${missing} of ${takes.length} takes lack the keyboard (shown and hidden), a settled unforced reading, or a passing XCUITest; see readings-${profile}/.`);
 }
 

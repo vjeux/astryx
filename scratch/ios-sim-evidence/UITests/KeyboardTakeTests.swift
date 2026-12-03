@@ -130,7 +130,7 @@ final class KeyboardTakeTests: XCTestCase {
     sleep(1)
     record("up", [
       "keyboardShown": shown,
-      "keyboard": shown ? frame(keyboard.frame) : [],
+      "keyboard": shown && keyboard.exists ? frame(keyboard.frame) : [],
       "field": frame(field.frame),
       "fieldHittable": field.isHittable,
       "still": upStill,
@@ -139,7 +139,9 @@ final class KeyboardTakeTests: XCTestCase {
     snap("2-keyboard-up")
 
     // Safari's Done button dismisses the keyboard as a person would. Without
-    // one, the harness blurs the field after its wait, and the page logs it.
+    // one, the harness blurs the field 20 s after its up reading settles (the
+    // blurAfter query in drive.mjs), and the page logs it. So the wait for the
+    // keyboard to hide is longer than that wait.
     var dismissedBy = "none"
     let done = safari.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
     if shown && done.exists && done.isHittable {
@@ -147,7 +149,7 @@ final class KeyboardTakeTests: XCTestCase {
       dismissedBy = "done"
     }
     let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-    let hidden = XCTWaiter().wait(for: [gone], timeout: dismissedBy == "done" ? 8 : 15) == .completed
+    let hidden = XCTWaiter().wait(for: [gone], timeout: dismissedBy == "done" ? 8 : 35) == .completed
     sleep(3)
     record("down", [
       "dismissedBy": dismissedBy,
