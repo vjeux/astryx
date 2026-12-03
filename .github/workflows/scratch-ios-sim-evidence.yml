@@ -1,17 +1,21 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 #
 # Scratch evidence: iOS Simulator Safari takes for one pull request, its head
-# against a base on main. Never merged; the branch is deleted once the
-# evidence is in the pull request. It runs on a push to this branch alone and
-# reads its plan from scratch/ios-sim-evidence/run.json. It builds the two
-# planned commits only in these runners, reads the repository and nothing
-# more, and uses no secret. Its logs and artifacts are public.
+# against a base on main, and outside-tap takes for a second pull request,
+# its head against its merge base with main. Never merged; the branch is
+# deleted once the evidence is in the pull requests. It runs on a push to
+# this branch alone and reads its plan from scratch/ios-sim-evidence/run.json.
+# It builds the planned commits only in these runners, reads the repository
+# and nothing more, and uses no secret. Its logs and artifacts are public.
 #
 # A Linux job builds the Storybook at each commit. One macOS job per motion
-# profile serves both builds on an iPhone simulator and drives Mobile Safari
-# with XCUITest HID taps: one opens the planned surface and one focuses the
-# planned field, so the software keyboard comes up. The page harness logs
-# what the page reads at rest, with the keyboard up and after it hides.
+# profile serves every build on an iPhone simulator and drives Mobile Safari
+# with XCUITest HID taps. Keyboard takes: one tap opens the planned surface
+# and one focuses the planned field, so the software keyboard comes up; the
+# page harness logs what the page reads at rest, with the keyboard up and
+# after it hides. Outside-tap takes: one tap opens the planned layer and
+# three land on a button beneath it, while the layer enters, once it has
+# entered and once it has closed; the harness logs what each tap reached.
 name: scratch-ios-sim-evidence
 
 on:
@@ -33,13 +37,16 @@ jobs:
       head: ${{ steps.plan.outputs.head }}
       base: ${{ steps.plan.outputs.base }}
       profiles: ${{ steps.plan.outputs.profiles }}
+      builds: ${{ steps.plan.outputs.builds }}
+      outside_head: ${{ steps.plan.outputs.outside_head }}
+      outside_base: ${{ steps.plan.outputs.outside_base }}
     steps:
       - name: Check out this branch's plan and driver
         uses: actions/checkout@v7
         with:
           sparse-checkout: scratch/ios-sim-evidence
           persist-credentials: false
-      # Fails when the pull request's head is no longer the planned head.
+      # Fails when a planned pull request's head is no longer its planned head.
       - name: Read the plan
         id: plan
         env:
@@ -54,12 +61,12 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        build: [head, base]
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
     steps:
       - name: Check out the planned commit
         uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.build == 'head' && needs.plan.outputs.head || needs.plan.outputs.base }}
+          ref: ${{ matrix.build == 'head' && needs.plan.outputs.head || matrix.build == 'base' && needs.plan.outputs.base || matrix.build == 'outside-head' && needs.plan.outputs.outside_head || needs.plan.outputs.outside_base }}
           persist-credentials: false
       - name: Set up Node and pnpm
         uses: ./.github/actions/setup
@@ -97,9 +104,19 @@ jobs:
         with:
           name: storybook-base
           path: ${{ runner.temp }}/sb/base
+      - if: ${{ needs.plan.outputs.outside_head != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: storybook-outside-head
+          path: ${{ runner.temp }}/sb/outside-head
+      - if: ${{ needs.plan.outputs.outside_head != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: storybook-outside-base
+          path: ${{ runner.temp }}/sb/outside-base
       - name: Select Xcode 16.4
         run: sudo xcode-select -s /Applications/Xcode_16.4.app
-      - name: Add the harness pages to both builds
+      - name: Add the harness pages to every build
         run: node scratch/ios-sim-evidence/drive.mjs prepare
       - name: Create and boot the simulator
         run: node scratch/ios-sim-evidence/drive.mjs boot --profile "$PROFILE"

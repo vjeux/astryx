@@ -43,6 +43,11 @@
     name = name.trim().slice(0, 32);
     return node.tagName.toLowerCase() + (name ? ' "' + name + '"' : '');
   }
+  // Outside-tap takes watch a layer, not a field: see outsideTake below.
+  if (params.get('mode') === 'outside') {
+    outsideTake();
+    return;
+  }
   function labelOf(control) {
     var aria = control.getAttribute('aria-label');
     if (aria) return aria.trim();
@@ -322,4 +327,191 @@
     watchForField();
   }
   start();
+
+  // Outside-tap takes (`mode=outside`). The page adds a "Beneath" button low on
+  // the screen, below where the planned layer draws. The UI test opens the
+  // layer with a finger and taps that button three times: while the layer
+  // enters, once the page reports that it has entered, and once the page
+  // reports that it has closed. This script logs the layer's state in every
+  // frame, and every pointerdown and click with the state at that moment. A
+  // tap reached the button when the button's own click ran.
+  // Query: `layer` (`menu` or `alert`) and `lengthen` (ms: the entrance plays
+  // that long, so a tap can land inside it; 0 keeps the theme's timing).
+  function outsideTake() {
+    var kind = params.get('layer') === 'alert' ? 'alert' : 'menu';
+    var lengthen = Number(params.get('lengthen') || 0);
+    var status = document.createElement('div');
+    status.setAttribute(
+      'style',
+      'position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#ffeb3b;color:#000;font:600 11px -apple-system,sans-serif;padding:2px 6px;pointer-events:none',
+    );
+    var beneath = document.createElement('button');
+    beneath.type = 'button';
+    beneath.textContent = 'Beneath';
+    beneath.setAttribute(
+      'style',
+      'position:fixed;left:8px;bottom:8px;width:132px;height:48px;z-index:1;font:600 15px -apple-system,sans-serif;background:#e0e0e0;color:#000;border:1px solid #000;border-radius:8px',
+    );
+    var state = 'closed';
+    var enteredAt = null;
+    var sawMotion = false;
+    var stillFrames = 0;
+    var framesInState = 0;
+    var taps = 0;
+    var reached = 0;
+
+    function layer() {
+      return kind === 'alert' ? document.querySelector('dialog') : document.querySelector('[popover]:has([role="menu"])');
+    }
+    function layerIsOpen(element) {
+      if (!element) return false;
+      if (kind === 'alert') return element.open === true;
+      try {
+        return element.matches(':popover-open');
+      } catch (error) {
+        return element.getClientRects().length > 0;
+      }
+    }
+    // Running animations that end on their own. One that never ends, such as
+    // a spinner, or one at rate 0 is neither an entrance nor an exit.
+    function running(scope) {
+      if (!scope || !scope.getAnimations) return 0;
+      var list = scope === document ? document.getAnimations() : scope.getAnimations({subtree: true});
+      return list.filter(function (animation) {
+        var timing = animation.effect && animation.effect.getTiming ? animation.effect.getTiming() : {};
+        return animation.playState === 'running' && animation.playbackRate !== 0 && timing.iterations !== Infinity;
+      }).length;
+    }
+    function rectOf(element) {
+      var box = element.getBoundingClientRect();
+      return {left: r1(box.left), top: r1(box.top), width: r1(box.width), height: r1(box.height)};
+    }
+    function snapshot() {
+      var element = layer();
+      return {
+        state: state,
+        open: layerIsOpen(element),
+        running: running(element),
+        msSinceEntered: enteredAt == null ? null : Date.now() - enteredAt,
+      };
+    }
+    function show() {
+      status.textContent = 'HARNESS ' + label + ' ' + state + ' reached=' + reached;
+    }
+    function enter(next) {
+      state = next;
+      sawMotion = false;
+      stillFrames = 0;
+      framesInState = 0;
+      if (next === 'entered') enteredAt = Date.now();
+      var element = layer();
+      // An open modal alert makes the page inert, so the status line moves
+      // into it to stay readable.
+      if (kind === 'alert') (next !== 'closed' && element ? element : document.documentElement).appendChild(status);
+      post('layer', {state: next, layer: element ? rectOf(element) : null});
+      show();
+    }
+    // The entrance ends when no animation of its own runs on the layer for two
+    // frames, after one ran; a layer that shows no motion in 30 frames has
+    // entered too. The layer has closed when it is no longer open and nothing
+    // on the page moves for two frames: an exit copy plays outside the layer.
+    function frame() {
+      var element = layer();
+      var open = layerIsOpen(element);
+      framesInState += 1;
+      if (state === 'closed') {
+        if (open) enter('entering');
+      } else if (state === 'entering') {
+        if (!open) {
+          enter('closing');
+        } else if (running(element) > 0) {
+          sawMotion = true;
+          stillFrames = 0;
+        } else {
+          stillFrames += 1;
+          if ((sawMotion && stillFrames >= 2) || (!sawMotion && framesInState >= 30)) enter('entered');
+        }
+      } else if (state === 'entered') {
+        if (!open) enter('closing');
+      } else if (state === 'closing') {
+        if (open) {
+          enter('entering');
+        } else if (running(document) > 0) {
+          stillFrames = 0;
+        } else {
+          stillFrames += 1;
+          if (stillFrames >= 2) enter('closed');
+        }
+      }
+      requestAnimationFrame(frame);
+    }
+    function inside(box, x, y) {
+      return x >= box.left && x <= box.left + box.width && y >= box.top && y <= box.top + box.height;
+    }
+
+    window.addEventListener(
+      'pointerdown',
+      function (event) {
+        taps += 1;
+        post('tap', {
+          n: taps,
+          x: r1(event.clientX),
+          y: r1(event.clientY),
+          pointerType: event.pointerType,
+          target: describe(event.target),
+          onBeneath: inside(rectOf(beneath), event.clientX, event.clientY),
+          layer: snapshot(),
+        });
+      },
+      true,
+    );
+    window.addEventListener(
+      'click',
+      function (event) {
+        post('click', {target: describe(event.target), isBeneath: event.target === beneath, layer: snapshot()});
+      },
+      true,
+    );
+    beneath.addEventListener('click', function () {
+      reached += 1;
+      post('beneath-click', {count: reached, layer: snapshot()});
+      show();
+    });
+
+    (function begin() {
+      if (!document.body) {
+        setTimeout(begin, 50);
+        return;
+      }
+      if (lengthen > 0) {
+        var style = document.createElement('style');
+        // The same lengthening as the components' entrance specs: the menu's
+        // CSS animations and a finger's grow, and the alert's entrance token.
+        style.textContent =
+          kind === 'alert'
+            ? '* { --duration-medium-max: ' + lengthen + 'ms !important; }'
+            : '[popover], [popover] > * { animation-duration: ' +
+              lengthen +
+              'ms !important; } [popover] > * { --duration-medium-min: ' +
+              lengthen +
+              'ms !important; }';
+        document.head.appendChild(style);
+      }
+      document.body.appendChild(beneath);
+      document.documentElement.appendChild(status);
+      post('start', {
+        story: params.get('id'),
+        mode: 'outside',
+        layerKind: kind,
+        lengthen: lengthen,
+        userAgent: navigator.userAgent,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        beneath: rectOf(beneath),
+      });
+      show();
+      requestAnimationFrame(frame);
+    })();
+  }
 })();

@@ -16,5 +16,26 @@
       "open": "Add a comment",
       "field": "Comment"
     }
-  ]
+  ],
+  "outside": {
+    "pr": 13785,
+    "head": "5aa0e18552954f50d88d2b4a9595ff85f5c37256",
+    "base": "932072f282b3e5dacf6aa76d194a17b879159647",
+    "takes": 2,
+    "surfaces": [
+      {
+        "name": "dropdownmenu-default",
+        "story": "core-dropdownmenu--default",
+        "layer": "menu",
+        "open": "Actions"
+      },
+      {
+        "name": "alertdialog-delete",
+        "story": "core-alertdialog--delete",
+        "layer": "alert",
+        "open": "Delete item",
+        "close": "Cancel"
+      }
+    ]
+  }
 }
